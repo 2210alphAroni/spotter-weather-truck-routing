@@ -1,0 +1,13 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S", "RUF"]
+# S104: gunicorn binds 0.0.0.0 inside the container by design.
+# S310: urllib is used only for the fixed OSRM/Open-Meteo https endpoints.
+ignore = ["S104", "S310"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use assert-style helpers and fixed fixtures.
+"routing/tests.py" = ["S101"]

@@ -270,16 +270,12 @@ run. On the host:
 
 1. Create a new **Web Service** (Render) or **Service** (Railway) from
    this GitHub repository, runtime **Docker**, root directory = the
-   repository root (the folder containing `Dockerfile`).
-2. Set the start command so gunicorn binds the port the host injects
-   (the Dockerfile default of 8000 is for local Docker/compose use):
-
-   ```bash
-   gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60
-   ```
-
-   If the host instead lets you fix the port, set `PORT=8000` and keep
-   the Dockerfile default command.
+   repository root (the folder containing `Dockerfile`). On Render,
+   the committed `render.yaml` Blueprint pre-fills the service, health
+   check, and non-secret environment variables.
+2. No start command needs to be set: the Dockerfile binds gunicorn to
+   the host-injected `$PORT` (falling back to 8000 for local
+   Docker/compose use).
 3. Set the health-check path to `/api/health/`.
 4. Set the environment variables from the table below. In particular
    `DJANGO_ALLOWED_HOSTS` must contain the backend's own hostname

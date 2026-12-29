@@ -257,6 +257,8 @@ shapes, upstream failure handling, the consistent error format, rate
 limiting, and CORS. Code is linted clean with ruff (`ruff check .`,
 config in `pyproject.toml`). The frontend has no automated test suite;
 it is verified by `npm run build` and by exercising the hosted app.
+See [TESTING.md](TESTING.md) for repeatable live smoke tests and the
+latest verification results against the hosted deployment.
 
 ## Production / hosting (free tier)
 

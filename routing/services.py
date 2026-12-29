@@ -6,7 +6,11 @@ External calls per uncached request are deliberately minimal:
   batched multi-location Open-Meteo call covering every checkpoint of
   every route. Both responses are cached with a short TTL. The single
   weather call is split only if Open-Meteo rejects the URL as too long
-  (HTTP 414, seen on coast-to-coast routes at a 10-mile interval).
+  (HTTP 414, seen on coast-to-coast routes at a 10-mile interval). If
+  the forecast API fails (e.g. HTTP 429, free daily quota exhausted),
+  the same batched request falls back to the Open-Meteo ensemble API
+  on its separate quota, then to the last cached series for the same
+  points; if none is available the request fails honestly.
 * ``GET /api/heatmap/`` -- the same cached OSRM call plus ONE batched
   Open-Meteo call for the whole corridor grid.
 
@@ -62,6 +66,11 @@ DATA_DIR = Path(settings.BASE_DIR) / "data"
 
 OSRM_BASE = "https://router.project-osrm.org/route/v1/driving"
 OPEN_METEO_BASE = "https://api.open-meteo.com/v1/forecast"
+# Fallback weather source on a separate Open-Meteo quota: the ensemble
+# API's control run carries the same hourly variable names and units as
+# the forecast API, so the same parser and risk rules apply unchanged.
+OPEN_METEO_ENSEMBLE_BASE = "https://ensemble-api.open-meteo.com/v1/ensemble"
+OPEN_METEO_ENSEMBLE_MODEL = "gfs_seamless"
 USER_AGENT = "spotter-weather-truck-routing/1.0 (assessment)"
 UPSTREAM_TIMEOUT_SECONDS = 15
 MAX_UPSTREAM_BYTES = 32 * 1024 * 1024
@@ -291,9 +300,16 @@ class _TTLCache:
             if entry is None:
                 return None
             if entry[0] <= now:
-                del self._entries[key]
+                # Kept (bounded by max_entries) so get_stale can serve
+                # it during an upstream outage; never served as fresh.
                 return None
             return entry[1]
+
+    def get_stale(self, key: Any) -> Any | None:
+        """Last stored value even past its TTL (outage fallback only)."""
+        with self._lock:
+            entry = self._entries.get(key)
+            return entry[1] if entry is not None else None
 
     def set(self, key: Any, value: Any, ttl_seconds: float) -> None:
         if ttl_seconds <= 0:
@@ -570,23 +586,57 @@ def fetch_weather(points: list[tuple[float, float]]) -> list[dict[str, Any]]:
     key = tuple(unique)
     series_by_point = _weather_cache.get(key)
     if series_by_point is None:
-        series_by_point = _fetch_weather_points(unique)
-        _weather_cache.set(key, series_by_point, settings.WEATHER_CACHE_TTL_SECONDS)
+        try:
+            series_by_point = _fetch_weather_points(unique)
+        except UpstreamError:
+            # Both weather sources failed: serve the last cached series
+            # for these exact points if one exists, else fail honestly.
+            stale = _weather_cache.get_stale(key)
+            if stale is None:
+                raise
+            logger.warning("Weather sources unavailable; serving cached series")
+            series_by_point = stale
+        else:
+            _weather_cache.set(key, series_by_point,
+                               settings.WEATHER_CACHE_TTL_SECONDS)
     return [series_by_point[(round(lat, 3), round(lng, 3))] for lat, lng in points]
 
 
 def _fetch_weather_points(unique: list[tuple[float, float]]) -> dict[tuple[float, float], Any]:
-    """One batched Open-Meteo call for ``unique`` points.
+    """Batched weather for ``unique`` points, with an ensemble fallback.
+
+    The forecast API is tried first. If it fails -- notably HTTP 429
+    when the free daily quota for the server's egress IP is exhausted --
+    the same request goes to the ensemble API (separate quota; its
+    control run has identical hourly names/units, so parsing and risk
+    rules are unchanged). If both fail, the error propagates: weather
+    is never fabricated.
+    """
+    try:
+        return _fetch_weather_batch(unique, OPEN_METEO_BASE, "")
+    except UpstreamError as exc:
+        logger.warning(
+            "Open-Meteo forecast failed (status=%s); trying ensemble fallback",
+            exc.status)
+    return _fetch_weather_batch(
+        unique, OPEN_METEO_ENSEMBLE_BASE,
+        f"&models={OPEN_METEO_ENSEMBLE_MODEL}")
+
+
+def _fetch_weather_batch(unique: list[tuple[float, float]], base: str,
+                         extra_params: str) -> dict[tuple[float, float], Any]:
+    """One batched call to ``base`` for ``unique`` points.
 
     Only if the provider rejects the request URL as too long (HTTP 414,
     possible with ~800+ checkpoints) is the batch split in half and
-    retried, so very long routes still succeed instead of failing.
+    retried against the same source, so very long routes still succeed
+    instead of failing.
     """
     latitudes = ",".join(f"{lat:.3f}" for lat, _ in unique)
     longitudes = ",".join(f"{lng:.3f}" for _, lng in unique)
-    url = (f"{OPEN_METEO_BASE}?latitude={latitudes}&longitude={longitudes}"
+    url = (f"{base}?latitude={latitudes}&longitude={longitudes}"
            "&hourly=wind_speed_10m,rain,snowfall"
-           "&wind_speed_unit=mph&timezone=UTC&forecast_days=3")
+           f"&wind_speed_unit=mph&timezone=UTC&forecast_days=3{extra_params}")
     try:
         payload = _get_json(url, "Open-Meteo")
     except UpstreamError as exc:
@@ -594,8 +644,8 @@ def _fetch_weather_points(unique: list[tuple[float, float]]) -> dict[tuple[float
             middle = len(unique) // 2
             logger.warning("Open-Meteo URL too long for %d points; splitting batch",
                            len(unique))
-            merged = _fetch_weather_points(unique[:middle])
-            merged.update(_fetch_weather_points(unique[middle:]))
+            merged = _fetch_weather_batch(unique[:middle], base, extra_params)
+            merged.update(_fetch_weather_batch(unique[middle:], base, extra_params))
             return merged
         raise
     # Multi-location responses are a list; a single location is an object.
@@ -800,7 +850,8 @@ def build_routes(origin_value: Any, destination_value: Any, departure_value: Any
         "55 mph or more is no_travel at any load.",
         "Weather for all checkpoints is fetched in one batched Open-Meteo "
         "request, split only if the provider rejects an over-long URL on "
-        "very long routes.",
+        "very long routes; if the forecast API is unavailable, the "
+        "Open-Meteo ensemble API (same variables and units) is used.",
         "Recommendation avoids no_travel miles first, then severe, then high, "
         "then lower average risk, then shorter duration; a route with any "
         "no-travel miles never beats one with none.",

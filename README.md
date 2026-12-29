@@ -239,7 +239,7 @@ Chicago, IL, 35,000 lb, 25-mile interval):
 | Heatmap | 200 corridor points for this trip |
 | Cached repeat request | About 0.02 s, zero external calls |
 
-Backend: **29 tests pass** (`python manage.py test`). Frontend:
+Backend: **32 tests pass** (`python manage.py test`). Frontend:
 `npm run build` passes.
 
 ## Tests
@@ -249,7 +249,7 @@ source .venv/bin/activate
 python manage.py test
 ```
 
-29 tests, no network needed (OSRM and Open-Meteo are mocked): risk
+32 tests, no network needed (OSRM and Open-Meteo are mocked): risk
 threshold boundaries including the inclusive severe rain/snow bounds,
 load escalation, recommendation ordering and no-travel dominance,
 summary mile accounting, input validation, the routes/heatmap API
@@ -462,8 +462,15 @@ public URL.
   per-checkpoint scoring.
 - **Free public upstreams.** The OSRM demo server and Open-Meteo free
   tier are rate-limited and carry no uptime guarantee; caching keeps
-  usage low, and upstream failures surface as a generic 502 with a
-  retry message rather than wrong data.
+  usage low. If the Open-Meteo forecast API fails (for example HTTP
+  429 when the free daily quota for the server's egress IP is
+  exhausted), the same batched request falls back to the Open-Meteo
+  ensemble API on its separate quota — its control run carries the
+  same hourly variables and units, so parsing and risk rules are
+  unchanged — and then to the last cached series for the same points.
+  If no weather source is available, the request surfaces as a
+  generic 502 with a retry message rather than wrong data; weather
+  is never fabricated.
 - **Docker image not build-verified on the development machine** (no
   Docker available there). The `Dockerfile` and `docker-compose.yml`
   follow the same pattern as the verified local gunicorn run, and the
@@ -484,7 +491,7 @@ routing/
   views.py         /api/routes/, /api/heatmap/, /api/health/, JSON errors
   middleware.py    CORS for the separately hosted frontend
   ratelimit.py     in-memory per-IP rate limiter (see Security)
-  tests.py         29 tests (risk, recommendation, API, errors, security)
+  tests.py         32 tests (risk, recommendation, API, errors, security)
 data/
   cities.csv       16,843 US cities for offline resolution (derived)
 frontend/

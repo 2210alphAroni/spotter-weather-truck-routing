@@ -402,6 +402,52 @@ class UpstreamFailureTests(SimpleTestCase):
         self.assertEqual(len(series), 4)
         self.assertGreater(len(calls), 1)
 
+    def test_weather_falls_back_to_ensemble_on_429(self):
+        calls = []
+
+        def fake_get_json(url, service):
+            calls.append(url)
+            if "router.project-osrm.org" in url:
+                return fake_osrm(2)
+            if "ensemble-api.open-meteo.com" in url:
+                return fake_weather(url)
+            raise UpstreamError(status=429)  # forecast quota exhausted
+
+        with patch.object(services, "_get_json", side_effect=fake_get_json):
+            response = self._post()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()["routes"]), 2)
+        ensemble_urls = [u for u in calls if "ensemble-api" in u]
+        self.assertEqual(len(ensemble_urls), 1)
+        self.assertIn("models=gfs_seamless", ensemble_urls[0])
+
+    def test_weather_both_sources_fail_is_honest_502(self):
+        def fake_get_json(url, service):
+            if "router.project-osrm.org" in url:
+                return fake_osrm(2)
+            raise UpstreamError(status=429)
+
+        with patch.object(services, "_get_json", side_effect=fake_get_json):
+            response = self._post()
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()["code"], "upstream_error")
+
+    def test_stale_cached_weather_served_during_outage(self):
+        points = [(32.0, -96.0), (41.0, -87.0)]
+        with patch.object(services, "_get_json",
+                          side_effect=lambda url, service: fake_weather(url)):
+            first = services.fetch_weather(points)
+        # Expire the entry, then both weather sources fail.
+        key = tuple(sorted({(round(lat, 3), round(lng, 3))
+                            for lat, lng in points}))
+        with services._weather_cache._lock:
+            _expiry, value = services._weather_cache._entries[key]
+            services._weather_cache._entries[key] = (0.0, value)
+        with patch.object(services, "_get_json",
+                          side_effect=UpstreamError(status=429)):
+            second = services.fetch_weather(points)
+        self.assertEqual(second, first)
+
     def test_no_route_is_400(self):
         with patch.object(services, "_get_json",
                           return_value={"code": "NoRoute", "routes": []}):

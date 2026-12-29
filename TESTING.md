@@ -24,12 +24,15 @@ pip install -r requirements.txt
 python manage.py test
 ```
 
-Expected: **29 tests, all passing**, no network needed (OSRM and
+Expected: **32 tests, all passing**, no network needed (OSRM and
 Open-Meteo are mocked). Coverage: risk-threshold boundaries (including
 the inclusive severe rain/snow bounds), load-weight escalation rules,
 recommendation ordering and no-travel dominance, summary mile
 accounting, input validation, routes/heatmap API shapes, upstream
-failure handling, the consistent error format, rate limiting, and CORS.
+failure handling (including the ensemble-API weather fallback when
+the forecast API returns 429, stale-cache serving during an outage,
+and an honest 502 when both weather sources fail), the consistent
+error format, rate limiting, and CORS.
 
 Lint (optional):
 

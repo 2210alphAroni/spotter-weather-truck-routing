@@ -9,6 +9,11 @@ rain, and snow risk, and recommends the route with the fewest dangerous
 miles. A corridor heatmap shows how forecast risk shifts over the next
 48 hours.
 
+- **Live app:** <https://spotter-weather-truck-routing-inky.vercel.app>
+- **Live API:** <https://spotter-weather-truck-routing-api-0n1q.onrender.com/api/health/>
+  (free tier; the first request after inactivity can take ~50 seconds
+  while the instance wakes)
+
 - **Backend:** Django 6.1.4, plain `JsonResponse` views, standard library
   only besides Django and gunicorn. No API keys anywhere.
 - **Frontend:** React 18 + Vite + Leaflet (OpenStreetMap tiles).
